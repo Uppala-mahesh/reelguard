@@ -33,13 +33,12 @@ internal class ReelScrollGate {
         if (index != null) lastIndex = index
         if (sample.time < blockedUntil) return false
         // -1 is the Android undefined delta sentinel, not a reverse swipe.
-        if (sample.deltaY < -1 || (previous != null && index != null && index < previous)) return false
+        if (sample.deltaY < -1 || (previous != null && index != null && index <= previous)) return false
         if (sample.deltaX != -1 && kotlin.math.abs(sample.deltaX.toLong()) >
             kotlin.math.abs(sample.deltaY.toLong())) return false
         val advanced = index != null && previous != null && index > previous
         val substantialMove = sample.deltaY >= maxOf(24, sample.height / 5)
         if (!advanced && !substantialMove) return false
-        if (previous != null && index == previous && !substantialMove) return false
         if (lastCount?.let { sample.time - it < 800 } == true) return false
         lastCount = sample.time
         return true

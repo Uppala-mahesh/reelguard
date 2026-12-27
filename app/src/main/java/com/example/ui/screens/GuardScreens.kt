@@ -56,7 +56,7 @@ private fun ReelRepository.ledger(counts: List<DailyCountEntity>) = targetApps.m
     val p = LocalGuardPalette.current
     var tab by rememberSaveable { mutableStateOf(GuardTab.TODAY) }
     val tracking by repo.isServiceEnabled.collectAsStateWithLifecycle()
-    val counts by repo.todayCounts.collectAsStateWithLifecycle(initial = emptyList())
+    val counts by repo.todayCounts.collectAsStateWithLifecycle(initialValue = emptyList())
     val revision by repo.appPreferencesRevision.collectAsStateWithLifecycle()
     val rows = remember(counts, revision) { repo.ledger(counts) }
     val context = LocalContext.current
@@ -138,7 +138,7 @@ private fun ReelRepository.ledger(counts: List<DailyCountEntity>) = targetApps.m
     val limit = enabled.sumOf { it.budget.limit }
     val left = enabled.sumOf { it.budget.remaining }
     val status = ReelBudget(used,limit,true)
-    val streak by repo.streakFlow.collectAsStateWithLifecycle(initial=0)
+    val streak by repo.streakFlow.collectAsStateWithLifecycle(initialValue =0)
     PageColumn {
         Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.Bottom, horizontalArrangement=Arrangement.SpaceBetween) {
             Column(Modifier.weight(1f)) { PageHeading(if(p.appearance==GuardAppearance.TRACERY) "THE ART OF ATTENTION" else "YOUR ATTENTION, YOURS.","Today.") }
@@ -267,10 +267,10 @@ private fun ReelRepository.ledger(counts: List<DailyCountEntity>) = targetApps.m
 
 @Composable private fun HistoryPage(repo:ReelRepository, rows:List<AppLedger>) {
     val p=LocalGuardPalette.current
-    val history by repo.allHistoricalCounts.collectAsStateWithLifecycle(initial=emptyList())
-    val sessions by repo.allSessions.collectAsStateWithLifecycle(initial=emptyList())
-    val overrides by repo.allOverrides.collectAsStateWithLifecycle(initial=emptyList())
-    val streak by repo.streakFlow.collectAsStateWithLifecycle(initial=0)
+    val history by repo.allHistoricalCounts.collectAsStateWithLifecycle(initialValue =emptyList())
+    val sessions by repo.allSessions.collectAsStateWithLifecycle(initialValue =emptyList())
+    val overrides by repo.allOverrides.collectAsStateWithLifecycle(initialValue =emptyList())
+    val streak by repo.streakFlow.collectAsStateWithLifecycle(initialValue =0)
     var days by rememberSaveable { mutableIntStateOf(7) }
     val fmt=remember { SimpleDateFormat(ReelRepository.DATE_FORMAT,Locale.getDefault()) }
     val daily=remember(history,days) {

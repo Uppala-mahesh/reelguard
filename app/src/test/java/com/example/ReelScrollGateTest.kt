@@ -28,7 +28,7 @@ class ReelScrollGateTest {
         assertFalse(gate.accept(sample(1000, 0)))
         assertTrue(gate.accept(sample(2000, 1)))
         assertFalse(gate.accept(sample(2200, 1, 900)))
-        assertFalse(gate.accept(sample(3200, 1, 0)))
+        assertFalse(gate.accept(sample(3200, 1, 900))) // restoration of the same visible index
         assertTrue(gate.accept(sample(4400, 2)))
     }
 
