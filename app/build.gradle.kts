@@ -45,6 +45,11 @@ android {
     }
     debug {
       signingConfig = signingConfigs.getByName("debugConfig")
+      if (providers.gradleProperty("sideBySidePreview").orNull == "true") {
+        applicationIdSuffix = ".preview"
+        versionNameSuffix = "-preview"
+        resValue("string", "app_name", "ReelGuard Preview")
+      }
     }
   }
   compileOptions {
@@ -54,6 +59,7 @@ android {
   buildFeatures {
     compose = true
     buildConfig = true
+    resValues = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
 }

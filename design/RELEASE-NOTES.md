@@ -1,0 +1,13 @@
+## ReelGuard dual-theme test preview
+
+Native Tracery (forest/brass) and Nocturne (charcoal/silver) interfaces, switchable in **Settings → Appearance**. Matching Vesper with five expressions, daily per-app count and remaining allowance; tap to expand, drag to move, or choose numeric-only mode. Native history, allowances, settings, onboarding and cooldown screens.
+
+**Choose the APK:**
+- **ReelGuard-Preview-SideBySide.apk** — recommended for testing. Separate package named ReelGuard Preview; installs alongside the original, uses independent data. Pause the existing app's guard before enabling the preview so two services do not count the same scrolls.
+- **ReelGuard-Dual-Theme.apk** — same package as original ReelGuard; only updates an older installation with compatible signing certificate and version. Do not uninstall a previous app to force installation without exporting your data first.
+
+The first locally delivered APK was reported not to install on one phone; root cause not yet confirmed. Both packages are debug-signed test builds, not production releases. SHA-256 checksums attached. Scroll detection uses the existing on-device accessibility gesture tracker and estimates reel counts; real-device behavior has not been independently validated.
+
+Test theme switching and persistence, permissions, tap/drag the counter, switching between supported apps, progress thresholds, cooldown and numeric-only mode. Report the Android version and exact install message if the side-by-side package also fails.
+
+No repository main-branch changes. No new network permission or analytics.

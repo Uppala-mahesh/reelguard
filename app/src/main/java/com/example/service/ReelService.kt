@@ -26,6 +26,17 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.layout.onSizeChanged
+import com.example.data.ReelBudget
+import com.example.data.VesperMood
+import com.example.ui.theme.*
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -161,7 +172,7 @@ class ReelService : Service(), LifecycleOwner {
         } catch (_: Exception) { null }
 
         createNotificationChannel()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (Build.VERSION.SDK_INT >= 34) {
             startForeground(
                 NOTIFICATION_ID,
                 createNotification("Guard active"),
@@ -174,36 +185,51 @@ class ReelService : Service(), LifecycleOwner {
         lifecycleRegistry.currentState = Lifecycle.State.RESUMED
         setupWindowParams()
 
-        // 1. Bubble visibility follows tracking state.
+        // Render only in the foreground tracked app. The active cooldown
+        // is persisted; leaving a feed hides its window, not its timer.
         scope.launch {
             combine(
                 repository.isTrackingActive,
                 repository.activeApp,
-                repository.isServiceEnabled
-            ) { active, app, enabled -> Triple(active, app, enabled) }
-                .collect { (active, app, enabled) ->
-                    if (enabled && active && app != null) showBubble() else hideBubble()
+                repository.isServiceEnabled,
+                repository.appPreferencesRevision,
+                repository.cooldownEndTime
+            ) { tracking, app, enabled, _, end -> Triple(tracking && enabled, app, end) }
+                .collect { (tracking, app, end) ->
+                    if (!tracking || app == null || !repository.isAppEnabled(app) || !canOverlay()) {
+                        hideBubble()
+                        removeLimitEnforcementOverlay()
+                    } else {
+                        if (end > System.currentTimeMillis() &&
+                            (repository.cooldownApp.value == app || repository.isAppExceededToday(app))) {
+                            hideBubble()
+                            triggerLimitEnforcement(resume = true)
+                        } else {
+                            removeLimitEnforcementOverlay()
+                            showBubble()
+                        }
+                    }
                 }
         }
 
-        // 2. Fire enforcement when the active app's counter breaches.
         scope.launch {
             repository.todayCounts.collect { counts ->
                 val activePkg = repository.activeApp.value ?: return@collect
-                val entry = counts.find { it.appPackageName == activePkg } ?: return@collect
-                if (entry.exceeded && !isOverlayShowing && !repository.isInCooldown()) {
-                    triggerLimitEnforcement()
+                if (repository.isTrackingActive.value && repository.isServiceEnabled.value &&
+                    repository.isAppEnabled(activePkg) && counts.any { it.appPackageName == activePkg && it.exceeded } &&
+                    !repository.isInCooldown() && canOverlay()) {
+                    repository.startCooldown(activePkg)
                 }
             }
         }
-
-        // 3. Resume an interrupted cooldown (process was killed mid-cooldown).
-        if (repository.isInCooldown() && !isOverlayShowing) {
-            triggerLimitEnforcement(resume = true)
+        // Actual expiry continues even when the pause screen is not visible.
+        scope.launch {
+            while (true) {
+                delay(1000)
+                val end = repository.cooldownEndTime.value
+                if (end > 0 && end <= System.currentTimeMillis()) repository.setCooldownEnd(0L)
+            }
         }
-
-        // 4. Subtle pixel drift to prevent OLED burn-in.
-        startBurnInWorker()
     }
 
     /* ─────────────── Window setup ─────────────── */
@@ -220,7 +246,7 @@ class ReelService : Service(), LifecycleOwner {
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             windowType,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -232,9 +258,7 @@ class ReelService : Service(), LifecycleOwner {
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             windowType,
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                    WindowManager.LayoutParams.FLAG_FULLSCREEN or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         )
     }
@@ -258,7 +282,7 @@ class ReelService : Service(), LifecycleOwner {
     /* ─────────────── Bubble ─────────────── */
 
     private fun showBubble() {
-        if (isBubbleShowing || !canOverlay()) return
+        if (isBubbleShowing || isOverlayShowing || !canOverlay()) return
 
         val host = HostComposeLayout(this)
         val composeView = ComposeView(this).apply {
@@ -274,6 +298,8 @@ class ReelService : Service(), LifecycleOwner {
             windowManager.addView(bubbleView, bubbleParams)
             isBubbleShowing = true
         } catch (e: Exception) {
+            host.handleDestroy()
+            bubbleView = null
             e.printStackTrace()
         }
     }
@@ -292,8 +318,16 @@ class ReelService : Service(), LifecycleOwner {
         isBubbleShowing = false
     }
 
-    private fun updateBubbleLayout() {
+    private fun updateBubbleLayout(snap: Boolean = false) {
         bubbleView?.let {
+            val metrics = resources.displayMetrics
+            val margin = (8 * metrics.density).roundToInt()
+            val maxX = (metrics.widthPixels - it.width - margin).coerceAtLeast(0)
+            val maxY = (metrics.heightPixels - it.height - 56 * metrics.density).roundToInt().coerceAtLeast(0)
+            bubbleParams.x = if (snap) {
+                if (bubbleParams.x + it.width / 2 < metrics.widthPixels / 2) minOf(margin,maxX) else maxX
+            } else bubbleParams.x.coerceIn(0,maxX)
+            bubbleParams.y = bubbleParams.y.coerceIn(0,maxY)
             try {
                 windowManager.updateViewLayout(it, bubbleParams)
             } catch (e: Exception) {
@@ -330,6 +364,8 @@ class ReelService : Service(), LifecycleOwner {
             hideBubble()
         } catch (e: Exception) {
             isOverlayShowing = false
+            host.handleDestroy()
+            overlayView = null
             e.printStackTrace()
         }
     }
@@ -362,298 +398,129 @@ class ReelService : Service(), LifecycleOwner {
 
     @Composable
     private fun FloatingBubbleContent() {
-        val sessionCount by repository.sessionCount.collectAsState()
-        val activeAppPkg by repository.activeApp.collectAsState()
-        val activeAppName = repository.targetApps
-            .find { it.packageName == activeAppPkg }?.appName ?: "App"
-
-        var isExpanded by remember { mutableStateOf(false) }
-
-        val infiniteTransition = rememberInfiniteTransition(label = "breathing")
-        val breathScale by infiniteTransition.animateFloat(
-            initialValue = 1.0f,
-            targetValue = 1.05f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(1500, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "breathing_scale"
-        )
-
-        Box(
-            modifier = Modifier
-                .wrapContentSize()
-                .pointerInput(Unit) {
-                    detectDragGestures(
-                        onDragEnd = {
-                            // Snap to nearest horizontal edge.
-                            val screenWidth = resources.displayMetrics.widthPixels
-                            val viewWidth = bubbleView?.width ?: 0
-                            bubbleParams.x =
-                                if (bubbleParams.x + viewWidth / 2 < screenWidth / 2) 12
-                                else screenWidth - viewWidth - 12
-                            updateBubbleLayout()
-                        },
-                        onDrag = { change, dragAmount ->
-                            change.consume()
-                            bubbleParams.x = (bubbleParams.x + dragAmount.x).roundToInt()
-                            bubbleParams.y = (bubbleParams.y + dragAmount.y).roundToInt()
-                            updateBubbleLayout()
-                        }
-                    )
-                }
-        ) {
-            if (!isExpanded) {
-                // Collapsed: violet-ringed obsidian orb with session count.
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(56.dp)
-                        .scale(breathScale)
-                        .clip(CircleShape)
-                        .background(SvcInk)
-                        .border(
-                            width = 1.5.dp,
-                            brush = Brush.linearGradient(listOf(SvcViolet, SvcAqua)),
-                            shape = CircleShape
-                        )
-                        .clickable { isExpanded = true }
+        val appPkg by repository.activeApp.collectAsState()
+        val counts: List<com.example.data.DailyCountEntity>? by repository.todayCounts.collectAsState(initial = null)
+        val appearance by repository.appearance.collectAsState()
+        val mascot by repository.mascotEnabled.collectAsState()
+        val revision by repository.appPreferencesRevision.collectAsState()
+        val tracking by repository.isServiceEnabled.collectAsState()
+        val pkg = appPkg ?: return
+        val app = repository.targetApps.find { it.packageName == pkg } ?: return
+        val count = (counts ?: return).find { it.appPackageName == pkg }?.reelCount ?: 0
+        val budget = remember(pkg, count, revision) { ReelBudget(count,repository.getAppLimit(pkg),repository.isAppEnabled(pkg)) }
+        val mood = budget.mood(tracking)
+        val p = guardPalette(appearance)
+        var expanded by remember(pkg) { mutableStateOf(false) }
+        if (!budget.enabled || !tracking) return
+        val warning = mood == VesperMood.LAST || mood == VesperMood.LIMIT
+        GuardTheme(appearance) {
+            Column(
+                modifier = Modifier.wrapContentSize()
+                    .onSizeChanged { bubbleView?.post { updateBubbleLayout() } }
+                    .pointerInput(pkg) {
+                        detectDragGestures(onDragEnd = { updateBubbleLayout(snap = true) },
+                            onDrag = { change, amount ->
+                                change.consume()
+                                bubbleParams.x = (bubbleParams.x + amount.x).roundToInt()
+                                bubbleParams.y = (bubbleParams.y + amount.y).roundToInt()
+                                updateBubbleLayout()
+                            })
+                    }
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(p.surface)
+                    .border(1.dp,if(warning)p.warning else p.line,RoundedCornerShape(14.dp))
+            ) {
+                Row(
+                    modifier=Modifier.heightIn(min=52.dp).clickable { expanded = !expanded }.padding(horizontal=9.dp,vertical=5.dp)
+                        .semantics { contentDescription = "${app.appName}: $count of ${budget.limit} counted, ${budget.remaining} remaining" },
+                    verticalAlignment=Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = sessionCount.toString(),
-                        color = SvcViolet,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        textAlign = TextAlign.Center
-                    )
+                    if(mascot) {
+                        Image(painterResource(vesperAsset(appearance,mood)),null,Modifier.size(40.dp))
+                        Spacer(Modifier.width(7.dp))
+                    }
+                    Column(horizontalAlignment=Alignment.Start) {
+                        Row(verticalAlignment=Alignment.CenterVertically) {
+                            Text("$count",fontFamily=GuardMono,color=p.text,fontSize=16.sp)
+                            Text("/${budget.limit}",fontFamily=GuardMono,color=p.muted,fontSize=11.sp)
+                        }
+                        Text("${budget.remaining} reels left",fontFamily=GuardSans,color=if(warning)p.warning else p.muted,fontSize=11.sp)
+                        Box(Modifier.padding(top=4.dp).width(72.dp).height(2.dp).background(p.line)) {
+                            Box(Modifier.fillMaxWidth(budget.fraction).fillMaxHeight().background(if(warning)p.warning else p.accent))
+                        }
+                    }
                 }
-            } else {
-                // Expanded panel.
-                Surface(
-                    modifier = Modifier
-                        .width(210.dp)
-                        .wrapContentHeight()
-                        .padding(4.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    color = SvcSurface,
-                    border = BorderStroke(1.dp, SvcViolet.copy(alpha = 0.25f)),
-                    tonalElevation = 8.dp
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = "ReelGuard · $activeAppName",
-                            color = SvcTextBright,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Session scrolls", color = SvcTextMuted, fontSize = 11.sp)
-                            Text(
-                                text = sessionCount.toString(),
-                                color = SvcViolet,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        }
-                        Button(
-                            onClick = {
-                                repository.stopSession()
-                                isExpanded = false
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = SvcRose.copy(alpha = 0.14f),
-                                contentColor = SvcRose
-                            ),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(vertical = 6.dp, horizontal = 8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Pause,
-                                contentDescription = "Pause tracking",
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Pause tracking", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { isExpanded = false },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "collapse",
-                                color = SvcTextFaint,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
+                if(expanded) {
+                    HorizontalDivider(color=p.line)
+                    Column(Modifier.width(208.dp).padding(12.dp)) {
+                        Text("VESPER · ${app.appName.uppercase()}",fontFamily=GuardMono,color=p.muted,fontSize=10.sp)
+                        Text("${budget.remaining}",fontFamily=p.display,fontSize=43.sp,color=p.accent,lineHeight=45.sp)
+                        Text(when(mood){VesperMood.LIMIT->"Daily allowance reached.";VesperMood.LAST->"A little room to pause.";VesperMood.NEAR->"Near your allowance.";else->"Make the next scroll a choice."},
+                            fontFamily=GuardSans,color=p.text,fontSize=12.sp)
+                        Spacer(Modifier.height(8.dp))
+                        Text("$count counted · ${budget.limit} daily limit",fontFamily=GuardMono,color=p.muted,fontSize=10.sp)
+                        androidx.compose.material3.TextButton(onClick={expanded=false},modifier=Modifier.align(Alignment.End)){ Text("Dismiss",color=p.accent,fontSize=12.sp) }
                     }
                 }
             }
         }
     }
 
-    /* ─────────────── Cooldown overlay UI ─────────────── */
-
     @Composable
     private fun CooldownOverlayContent(resume: Boolean) {
-        val activeAppPkg by repository.activeApp.collectAsState()
-        val biometricEnabled by repository.biometricOverrideEnabled.collectAsState()
-
-        // On resume use whatever cooldown time is left; otherwise start fresh.
-        var timeLeftSeconds by remember {
-            mutableStateOf(
-                if (resume) (repository.cooldownRemainingMs() / 1000L).toInt().coerceAtLeast(1)
-                else repository.cooldownDurationMinutes.value * 60
-            )
-        }
-
+        val appearance by repository.appearance.collectAsState()
+        val p=guardPalette(appearance)
+        val active by repository.activeApp.collectAsState()
+        val locked by repository.cooldownApp.collectAsState()
+        val biometric by repository.biometricOverrideEnabled.collectAsState()
+        val counts by repository.todayCounts.collectAsState(initial=emptyList())
+        val pkg=locked ?: active
+        val name=repository.targetApps.find{it.packageName==pkg}?.appName ?: "This feed"
+        val budget=ReelBudget(counts.find{it.appPackageName==pkg}?.reelCount?:0, pkg?.let{repository.getAppLimit(it)}?:0)
+        var seconds by remember{mutableLongStateOf((repository.cooldownRemainingMs()+999)/1000)}
         LaunchedEffect(Unit) {
-            if (!resume) repository.startCooldown()
-
-            while (timeLeftSeconds > 0) {
-                delay(1000L)
-                timeLeftSeconds--
-            }
-
-            repository.setCooldownEnd(0L)
-            removeLimitEnforcementOverlay()
-            repository.stopSession()
-        }
-
-        val glowBrush = remember {
-            object : ShaderBrush() {
-                override fun createShader(size: androidx.compose.ui.geometry.Size): Shader {
-                    return RadialGradientShader(
-                        colors = listOf(SvcViolet.copy(alpha = 0.14f), SvcInk),
-                        center = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2.4f),
-                        radius = size.width * 0.75f
-                    )
-                }
+            while(true){
+                seconds=(repository.cooldownRemainingMs()+999)/1000
+                if(seconds<=0){removeLimitEnforcementOverlay();break}
+                delay(250)
             }
         }
-
-        val formattedTime = remember(timeLeftSeconds) {
-            String.format("%02d:%02d", timeLeftSeconds / 60, timeLeftSeconds % 60)
-        }
-
-        val context = LocalContext.current
-
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(SvcInk)
-                .background(glowBrush),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(32.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.HourglassTop,
-                    contentDescription = "Cooldown",
-                    tint = SvcViolet,
-                    modifier = Modifier
-                        .size(72.dp)
-                        .padding(bottom = 12.dp)
-                )
-
-                Text(
-                    text = "LIMIT REACHED",
-                    color = SvcTextFaint,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 3.sp
-                )
-
-                Text(
-                    text = "Time to look up",
-                    color = SvcTextBright,
-                    fontSize = 28.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(vertical = 8.dp)
-                )
-
-                Text(
-                    text = "You've spent your scroll budget for this app. The feed unlocks when the cooldown ends.",
-                    color = SvcTextMuted,
-                    fontSize = 13.sp,
-                    textAlign = TextAlign.Center,
-                    lineHeight = 19.sp,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                )
-
-                Spacer(modifier = Modifier.height(36.dp))
-
-                Text(
-                    text = formattedTime,
-                    color = SvcAqua,
-                    fontSize = 64.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = (-1).sp,
-                    modifier = Modifier.padding(bottom = 36.dp)
-                )
-
-                Button(
-                    onClick = {
-                        val pkg = activeAppPkg ?: ""
-                        if (biometricEnabled) {
-                            val intent = Intent(context, BiometricOverrideActivity::class.java).apply {
-                                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                                putExtra("package_name", pkg)
-                            }
-                            context.startActivity(intent)
-                        } else {
-                            // Biometric disabled → direct override.
-                            scope.launch {
-                                repository.emergencyOverride(pkg, "Manual override (biometric disabled).")
-                                removeLimitEnforcementOverlay()
-                            }
+        val time=String.format(java.util.Locale.ROOT,"%02d:%02d",seconds/60,seconds%60)
+        GuardTheme(appearance) {
+            Box(Modifier.fillMaxSize().background(p.background),contentAlignment=Alignment.Center) {
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(28.dp),
+                    horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
+                    Text("REELGUARD / ${appearance.name}",color=p.accent,fontFamily=GuardMono,letterSpacing=2.sp,fontSize=11.sp)
+                    Image(painterResource(vesperAsset(appearance,VesperMood.LIMIT)),contentDescription=null,modifier=Modifier.padding(vertical=20.dp).size(158.dp))
+                    Text("ALLOWANCE REACHED",color=p.muted,fontFamily=GuardMono,letterSpacing=1.sp,fontSize=10.sp)
+                    Text(if(appearance==com.example.data.GuardAppearance.TRACERY)"Time to\ntake a pause." else "Look up.\nLet it rest.",
+                        fontFamily=p.display,fontSize=48.sp,lineHeight=49.sp,textAlign=TextAlign.Center,color=p.text,modifier=Modifier.padding(vertical=12.dp))
+                    Text("$name: ${budget.used} of ${budget.limit} counted today.",fontFamily=GuardSans,fontSize=13.sp,textAlign=TextAlign.Center,color=p.muted)
+                    Text(time,fontFamily=GuardMono,fontSize=42.sp,color=p.accent,modifier=Modifier.padding(top=22.dp,bottom=8.dp))
+                    Text("Until the cooldown ends",fontFamily=GuardSans,fontSize=12.sp,color=p.muted)
+                    Spacer(Modifier.height(24.dp))
+                    Button(onClick={
+                        repository.stopSession()
+                        removeLimitEnforcementOverlay()
+                        val intent=Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        try{startActivity(intent)}catch(_:Exception){}
+                    },modifier=Modifier.fillMaxWidth().heightIn(min=48.dp),shape=RoundedCornerShape(9.dp)) { Text("Leave feed",fontFamily=GuardSans,fontWeight=FontWeight.Bold) }
+                    Spacer(Modifier.height(9.dp))
+                    if(pkg!=null) androidx.compose.material3.OutlinedButton(onClick={
+                        if(biometric){
+                            startActivity(Intent(this@ReelService,BiometricOverrideActivity::class.java).apply{
+                                flags=Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                                putExtra("package_name",pkg)
+                            })
+                        }else scope.launch{
+                            repository.emergencyOverride(pkg,"Manual override (biometric disabled).")
+                            removeLimitEnforcementOverlay()
                         }
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = SvcRose.copy(alpha = 0.14f),
-                        contentColor = SvcRose
-                    ),
-                    border = BorderStroke(1.dp, SvcRose.copy(alpha = 0.45f)),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                ) {
-                    Text(
-                        text = "EMERGENCY OVERRIDE",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = 1.sp
-                    )
+                    },modifier=Modifier.fillMaxWidth().heightIn(min=46.dp),shape=RoundedCornerShape(9.dp)){
+                        Text("Emergency override",fontFamily=GuardSans,color=p.warning)
+                    }
+                    Text(if(biometric)"Biometric confirmation required." else "Override grants extra allowance and is logged.",fontFamily=GuardSans,color=p.muted,fontSize=11.sp,textAlign=TextAlign.Center,modifier=Modifier.padding(top=10.dp))
                 }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                Text(
-                    text = if (biometricEnabled)
-                        "Biometric confirmation required to unlock early"
-                    else
-                        "Override grants +${ReelRepository.OVERRIDE_BONUS} scrolls and is logged",
-                    color = SvcTextFaint,
-                    fontSize = 10.sp
-                )
             }
         }
     }

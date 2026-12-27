@@ -16,6 +16,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.io.FileWriter
 import java.text.SimpleDateFormat
@@ -48,6 +50,7 @@ class ReelRepository(private val context: Context, private val database: ReelDat
     private val sharedPrefs: SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val dao = database.reelDao()
+    private val accountingMutex = Mutex()
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /* ── Live session state ── */
@@ -61,6 +64,25 @@ class ReelRepository(private val context: Context, private val database: ReelDat
     val biometricOverrideEnabled = MutableStateFlow(sharedPrefs.getBoolean(KEY_BIOMETRIC, true))
     val cooldownDurationMinutes = MutableStateFlow(sharedPrefs.getInt(KEY_COOLDOWN_MIN, 10))
     val globalLimit = MutableStateFlow(sharedPrefs.getInt(KEY_GLOBAL_LIMIT, 50))
+
+    // Appearance is stored alongside existing preferences, not in a new database.
+    val appearance = MutableStateFlow(
+        runCatching { GuardAppearance.valueOf(sharedPrefs.getString("appearance", "TRACERY") ?: "TRACERY") }
+            .getOrDefault(GuardAppearance.TRACERY)
+    )
+    val mascotEnabled = MutableStateFlow(sharedPrefs.getBoolean("mascot_enabled", true))
+    val appPreferencesRevision = MutableStateFlow(0)
+    val cooldownApp = MutableStateFlow(sharedPrefs.getString("cooldown_app", null))
+
+    fun setAppearance(value: GuardAppearance) {
+        sharedPrefs.edit().putString("appearance", value.name).apply()
+        appearance.value = value
+    }
+
+    fun setMascotEnabled(enabled: Boolean) {
+        sharedPrefs.edit().putBoolean("mascot_enabled", enabled).apply()
+        mascotEnabled.value = enabled
+    }
 
     /* ── Tracked platforms ── */
     data class AppInfo(val packageName: String, val appName: String)
@@ -103,6 +125,7 @@ class ReelRepository(private val context: Context, private val database: ReelDat
 
     fun setAppEnabled(packageName: String, enabled: Boolean) {
         sharedPrefs.edit().putBoolean(enabledKey(packageName), enabled).apply()
+        appPreferencesRevision.update { it + 1 }
     }
 
     fun getAppLimit(packageName: String): Int =
@@ -114,14 +137,17 @@ class ReelRepository(private val context: Context, private val database: ReelDat
      * the allowance immediately unblocks the user.
      */
     fun setAppLimit(packageName: String, limit: Int) {
+        require(limit in 1..9999)
         sharedPrefs.edit().putInt(limitKey(packageName), limit).apply()
+        appPreferencesRevision.update { it + 1 }
         ioScope.launch {
-            val today = getTodayDateString()
-            val existing = dao.getDailyCounts(today).find { it.appPackageName == packageName }
-            if (existing != null) {
-                dao.insertDailyCount(
-                    existing.copy(limitCount = limit, exceeded = existing.reelCount >= limit)
-                )
+            accountingMutex.withLock {
+                val today = getTodayDateString()
+                val currentLimit = getAppLimit(packageName)
+                val existing = dao.getDailyCounts(today).find { it.appPackageName == packageName }
+                if (existing != null) {
+                    dao.insertDailyCount(existing.copy(limitCount = currentLimit, exceeded = existing.reelCount >= currentLimit))
+                }
             }
         }
     }
@@ -152,11 +178,19 @@ class ReelRepository(private val context: Context, private val database: ReelDat
 
     fun setCooldownEnd(timestamp: Long) {
         sharedPrefs.edit().putLong(KEY_COOLDOWN_END, timestamp).apply()
+        if (timestamp == 0L) {
+            sharedPrefs.edit().remove("cooldown_app").apply()
+            cooldownApp.value = null
+        }
         cooldownEndTime.value = timestamp
     }
 
     /** Start a cooldown using the configured duration. Returns its end timestamp. */
-    fun startCooldown(): Long {
+    fun startCooldown(packageName: String? = activeApp.value): Long {
+        if (packageName != null) {
+            sharedPrefs.edit().putString("cooldown_app", packageName).apply()
+            cooldownApp.value = packageName
+        }
         val end = System.currentTimeMillis() + cooldownDurationMinutes.value * 60_000L
         setCooldownEnd(end)
         return end
@@ -206,10 +240,10 @@ class ReelRepository(private val context: Context, private val database: ReelDat
      * @return true when this exact scroll crossed the daily limit
      *         (i.e. enforcement should fire right now).
      */
-    suspend fun registerScroll(packageName: String): Boolean {
-        if (!isServiceEnabled.value) return false
-        if (!isAppEnabled(packageName)) return false
-        if (isInCooldown()) return false // counters frozen during cooldown
+    suspend fun registerScroll(packageName: String): Boolean = accountingMutex.withLock {
+        if (!isServiceEnabled.value) return@withLock false
+        if (!isAppEnabled(packageName)) return@withLock false
+        if (isInCooldown()) return@withLock false // counters frozen during cooldown
 
         val today = getTodayDateString()
         var crossedLimit = false
@@ -234,7 +268,8 @@ class ReelRepository(private val context: Context, private val database: ReelDat
             )
             sessionCount.update { it + 1 }
         }
-        return crossedLimit
+        if (crossedLimit && !isInCooldown()) startCooldown(packageName)
+        crossedLimit
     }
 
     /** True when [packageName] is over its allowance today. */
@@ -289,7 +324,7 @@ class ReelRepository(private val context: Context, private val database: ReelDat
      * Grants +[OVERRIDE_BONUS] scrolls for the app, clears the exceeded
      * flag, ends the active cooldown, and records an audit-trail entry.
      */
-    suspend fun emergencyOverride(packageName: String, reason: String) {
+    suspend fun emergencyOverride(packageName: String, reason: String) = accountingMutex.withLock {
         withContext(Dispatchers.IO) {
             val today = getTodayDateString()
             val existing = dao.getDailyCounts(today).find { it.appPackageName == packageName }
@@ -297,6 +332,7 @@ class ReelRepository(private val context: Context, private val database: ReelDat
             if (existing != null) {
                 val newLimit = existing.limitCount + OVERRIDE_BONUS
                 sharedPrefs.edit().putInt(limitKey(packageName), newLimit).apply()
+                appPreferencesRevision.update { it + 1 }
                 dao.insertDailyCount(existing.copy(limitCount = newLimit, exceeded = false))
             }
 
@@ -385,13 +421,12 @@ class ReelRepository(private val context: Context, private val database: ReelDat
 
     /* ─────────────── Reset ─────────────── */
 
-    suspend fun clearAllData() {
+    suspend fun clearAllData() = accountingMutex.withLock {
         withContext(Dispatchers.IO) {
             dao.clearDailyCounts()
             dao.clearSessionLogs()
             dao.clearOverrideLogs()
-            sharedPrefs.edit().remove(KEY_COOLDOWN_END).apply()
-            cooldownEndTime.value = 0L
+            setCooldownEnd(0L)
             sessionCount.value = 0
         }
     }

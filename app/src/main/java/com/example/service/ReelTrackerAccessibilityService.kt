@@ -46,7 +46,10 @@ class ReelTrackerAccessibilityService : AccessibilityService() {
         if (event == null) return
         val repository = repositoryOrNull() ?: return
         val packageName = event.packageName?.toString() ?: return
-        val isTargetApp = targetPackages.contains(packageName)
+        val isTargetApp = targetPackages.contains(packageName) && repository.isAppEnabled(packageName)
+        if (!repository.isServiceEnabled.value) { repository.stopSession(); return }
+        // Ignore our own overlay windows, but entering the dashboard stops the feed session.
+        if (packageName == this.packageName && event.className?.toString() != "com.example.MainActivity") return
 
         when (event.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
@@ -56,7 +59,7 @@ class ReelTrackerAccessibilityService : AccessibilityService() {
 
                     // Re-entering a locked app during cooldown → back to home.
                     scope.launch {
-                        if (repository.isInCooldown() && repository.isAppExceededToday(packageName)) {
+                        if (!android.provider.Settings.canDrawOverlays(this@ReelTrackerAccessibilityService) && repository.isInCooldown() && repository.isAppExceededToday(packageName)) {
                             performGlobalAction(GLOBAL_ACTION_HOME)
                         }
                     }
@@ -69,7 +72,7 @@ class ReelTrackerAccessibilityService : AccessibilityService() {
                 if (!isTargetApp) return
 
                 // Auto-start session if scroll detected without a window event.
-                if (!repository.isTrackingActive.value) {
+                if (!repository.isTrackingActive.value || repository.activeApp.value != packageName) {
                     repository.startSession(packageName)
                     ReelService.start(this)
                 }
@@ -83,13 +86,14 @@ class ReelTrackerAccessibilityService : AccessibilityService() {
                     val crossedLimit = repository.registerScroll(packageName)
                     when {
                         crossedLimit -> {
-                            // Limit crossed on this scroll → enforce immediately.
-                            performGlobalAction(GLOBAL_ACTION_HOME)
+                            if (!repository.isInCooldown()) repository.startCooldown(packageName)
+                            // Without overlay permission, retain the original HOME fallback.
+                            if (!android.provider.Settings.canDrawOverlays(this@ReelTrackerAccessibilityService))
+                                performGlobalAction(GLOBAL_ACTION_HOME)
                         }
-                        repository.isInCooldown() && repository.isAppExceededToday(packageName) -> {
-                            // Attempting to scroll a locked app mid-cooldown.
+                        repository.isInCooldown() && repository.isAppExceededToday(packageName) &&
+                            !android.provider.Settings.canDrawOverlays(this@ReelTrackerAccessibilityService) ->
                             performGlobalAction(GLOBAL_ACTION_HOME)
-                        }
                     }
                 }
             }
@@ -106,6 +110,7 @@ class ReelTrackerAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        repositoryOrNull()?.stopSession()
         super.onDestroy()
         isRunning = false
         job.cancel()
