@@ -65,6 +65,7 @@ import androidx.compose.ui.graphics.Shader
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -286,9 +287,7 @@ class ReelService : Service(), LifecycleOwner {
 
         val host = HostComposeLayout(this)
         val composeView = ComposeView(this).apply {
-            setViewTreeLifecycleOwner(host)
-            setViewTreeSavedStateRegistryOwner(host)
-            setViewTreeViewModelStoreOwner(host)
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent { FloatingBubbleContent() }
         }
         host.addView(composeView)
@@ -309,9 +308,10 @@ class ReelService : Service(), LifecycleOwner {
         bubbleView?.let { view ->
             try {
                 windowManager.removeView(view)
-                (view as? HostComposeLayout)?.handleDestroy()
             } catch (e: Exception) {
                 e.printStackTrace()
+            } finally {
+                (view as? HostComposeLayout)?.handleDestroy()
             }
         }
         bubbleView = null
@@ -351,9 +351,7 @@ class ReelService : Service(), LifecycleOwner {
 
         val host = HostComposeLayout(this)
         val composeView = ComposeView(this).apply {
-            setViewTreeLifecycleOwner(host)
-            setViewTreeSavedStateRegistryOwner(host)
-            setViewTreeViewModelStoreOwner(host)
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent { CooldownOverlayContent(resume) }
         }
         host.addView(composeView)
@@ -376,9 +374,10 @@ class ReelService : Service(), LifecycleOwner {
         overlayView?.let { view ->
             try {
                 windowManager.removeView(view)
-                (view as? HostComposeLayout)?.handleDestroy()
             } catch (e: Exception) {
                 e.printStackTrace()
+            } finally {
+                (view as? HostComposeLayout)?.handleDestroy()
             }
         }
         overlayView = null
@@ -596,11 +595,19 @@ class ReelService : Service(), LifecycleOwner {
         private val store = ViewModelStore()
 
         init {
+            // WindowManager attaches this FrameLayout as the window root. Compose's
+            // lifecycle-aware recomposer looks up the owners from the root, not
+            // from its ComposeView child. Tag all three before attaching the view.
+            setViewTreeLifecycleOwner(this)
+            setViewTreeSavedStateRegistryOwner(this)
+            setViewTreeViewModelStoreOwner(this)
+            savedStateRegistryController.performAttach()
             savedStateRegistryController.performRestore(null)
             lifecycleRegistry.currentState = Lifecycle.State.RESUMED
         }
 
         fun handleDestroy() {
+            if (lifecycleRegistry.currentState == Lifecycle.State.DESTROYED) return
             lifecycleRegistry.currentState = Lifecycle.State.DESTROYED
             store.clear()
         }

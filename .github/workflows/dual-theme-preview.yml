@@ -48,6 +48,7 @@ jobs:
           mkdir -p release-assets
           gradle --no-daemon --no-configuration-cache :app:assembleDebug
           cp app/build/outputs/apk/debug/app-debug.apk release-assets/ReelGuard-Dual-Theme.apk
+          gradle --no-daemon --no-configuration-cache :app:testDebugUnitTest --tests com.example.OverlayHostLifecycleTest --tests com.example.ReelBudgetTest
           gradle --no-daemon --no-configuration-cache -PsideBySidePreview=true :app:assembleDebug
           cp app/build/outputs/apk/debug/app-debug.apk release-assets/ReelGuard-Preview-SideBySide.apk
       - name: Verify signatures and package identities
@@ -65,4 +66,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create v1.0-dual-theme-preview.1 --target "$GITHUB_SHA" --prerelease --title "ReelGuard — Tracery + Nocturne preview" --notes-file design/RELEASE-NOTES.md release-assets/*.apk release-assets/SHA256SUMS.txt
+          gh release create v1.0-dual-theme-preview.2 --target "$GITHUB_SHA" --prerelease --title "ReelGuard — Tracery + Nocturne preview 2 (overlay fix)" --notes-file design/RELEASE-NOTES.md release-assets/*.apk release-assets/SHA256SUMS.txt
