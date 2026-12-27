@@ -1,3 +1,7 @@
+## Preview 3 — scroll accuracy and idle battery fix
+
+Restricts count estimates to large video pagers, rejects comment and other panels, backward/horizontal movement and duplicate or navigation-restore events. The accessibility listener remains enabled by Android but the foreground overlay service stops on leaving a target app, pausing, screen-off or interruption; it no longer restarts itself or polls for cooldown expiry. Dashboard permission checks update on resume instead of polling and battery exemption is no longer requested. No new permissions or data schema changes. Because third-party apps' accessibility nodes can change, counting remains an estimate; local ReelGuardScroll logcat emits only UI structures, not user content. Re-test actual forward swipes, comments/back navigation, screen lock and returning to the app. Version code 3, same package IDs and signing.
+
 ## Preview 2 — Vesper overlay lifecycle hotfix
 
 Fixes the reported Accessibility service malfunction after opening reels: Compose's window recomposer requires the lifecycle, saved-state and ViewModel owners on the actual WindowManager root. Both overlay windows now register the owners before attachment and dispose their composition with the window lifecycle. Adds an owner-inheritance and disposal regression test. Version code 2, same debug signing certificate and package identities as preview 1; install over the existing preview without uninstalling.

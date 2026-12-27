@@ -92,6 +92,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -200,6 +201,9 @@ class ReelService : Service(), LifecycleOwner {
                     if (!tracking || app == null || !repository.isAppEnabled(app) || !canOverlay()) {
                         hideBubble()
                         removeLimitEnforcementOverlay()
+                        // No foreground work remains. Android's accessibility listener
+                        // can start a fresh overlay service on the next supported app.
+                        stopSelf()
                     } else {
                         if (end > System.currentTimeMillis() &&
                             (repository.cooldownApp.value == app || repository.isAppExceededToday(app))) {
@@ -223,12 +227,13 @@ class ReelService : Service(), LifecycleOwner {
                 }
             }
         }
-        // Actual expiry continues even when the pause screen is not visible.
+        // One cancellable wake-up at the persisted deadline, never a one-second poll.
         scope.launch {
-            while (true) {
-                delay(1000)
-                val end = repository.cooldownEndTime.value
-                if (end > 0 && end <= System.currentTimeMillis()) repository.setCooldownEnd(0L)
+            repository.cooldownEndTime.collectLatest { end ->
+                if (end > 0L) {
+                    delay((end - System.currentTimeMillis()).coerceAtLeast(0L))
+                    if (repository.cooldownEndTime.value == end) repository.setCooldownEnd(0L)
+                }
             }
         }
     }
@@ -481,7 +486,7 @@ class ReelService : Service(), LifecycleOwner {
             while(true){
                 seconds=(repository.cooldownRemainingMs()+999)/1000
                 if(seconds<=0){removeLimitEnforcementOverlay();break}
-                delay(250)
+                delay(1000)
             }
         }
         val time=String.format(java.util.Locale.ROOT,"%02d:%02d",seconds/60,seconds%60)
@@ -570,7 +575,7 @@ class ReelService : Service(), LifecycleOwner {
         if (intent?.hasExtra("remove_overlay") == true) {
             scope.launch { removeLimitEnforcementOverlay() }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {

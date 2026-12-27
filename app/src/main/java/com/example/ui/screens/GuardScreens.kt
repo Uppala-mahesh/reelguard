@@ -31,6 +31,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.*
 import com.example.service.ReelTrackerAccessibilityService
 import com.example.ui.theme.*
@@ -51,17 +55,19 @@ private fun ReelRepository.ledger(counts: List<DailyCountEntity>) = targetApps.m
 @Composable fun GuardScaffold(repo: ReelRepository) {
     val p = LocalGuardPalette.current
     var tab by rememberSaveable { mutableStateOf(GuardTab.TODAY) }
-    val tracking by repo.isServiceEnabled.collectAsState()
-    val counts by repo.todayCounts.collectAsState(initial = emptyList())
-    val revision by repo.appPreferencesRevision.collectAsState()
+    val tracking by repo.isServiceEnabled.collectAsStateWithLifecycle()
+    val counts by repo.todayCounts.collectAsStateWithLifecycle(initial = emptyList())
+    val revision by repo.appPreferencesRevision.collectAsStateWithLifecycle()
     val rows = remember(counts, revision) { repo.ledger(counts) }
     val context = LocalContext.current
     var ready by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            ready = Permissions.isAccessibilityEnabled(context, ReelTrackerAccessibilityService::class.java)
-            delay(1500)
+    val owner = LocalLifecycleOwner.current
+    DisposableEffect(owner,context) {
+        val observer=LifecycleEventObserver { _, event ->
+            if(event == Lifecycle.Event.ON_RESUME) ready = Permissions.isAccessibilityEnabled(context, ReelTrackerAccessibilityService::class.java)
         }
+        owner.lifecycle.addObserver(observer)
+        onDispose { owner.lifecycle.removeObserver(observer) }
     }
     Column(Modifier.fillMaxSize().background(p.background).systemBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 13.dp),
@@ -132,7 +138,7 @@ private fun ReelRepository.ledger(counts: List<DailyCountEntity>) = targetApps.m
     val limit = enabled.sumOf { it.budget.limit }
     val left = enabled.sumOf { it.budget.remaining }
     val status = ReelBudget(used,limit,true)
-    val streak by repo.streakFlow.collectAsState(initial=0)
+    val streak by repo.streakFlow.collectAsStateWithLifecycle(initial=0)
     PageColumn {
         Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.Bottom, horizontalArrangement=Arrangement.SpaceBetween) {
             Column(Modifier.weight(1f)) { PageHeading(if(p.appearance==GuardAppearance.TRACERY) "THE ART OF ATTENTION" else "YOUR ATTENTION, YOURS.","Today.") }
@@ -261,10 +267,10 @@ private fun ReelRepository.ledger(counts: List<DailyCountEntity>) = targetApps.m
 
 @Composable private fun HistoryPage(repo:ReelRepository, rows:List<AppLedger>) {
     val p=LocalGuardPalette.current
-    val history by repo.allHistoricalCounts.collectAsState(initial=emptyList())
-    val sessions by repo.allSessions.collectAsState(initial=emptyList())
-    val overrides by repo.allOverrides.collectAsState(initial=emptyList())
-    val streak by repo.streakFlow.collectAsState(initial=0)
+    val history by repo.allHistoricalCounts.collectAsStateWithLifecycle(initial=emptyList())
+    val sessions by repo.allSessions.collectAsStateWithLifecycle(initial=emptyList())
+    val overrides by repo.allOverrides.collectAsStateWithLifecycle(initial=emptyList())
+    val streak by repo.streakFlow.collectAsStateWithLifecycle(initial=0)
     var days by rememberSaveable { mutableIntStateOf(7) }
     val fmt=remember { SimpleDateFormat(ReelRepository.DATE_FORMAT,Locale.getDefault()) }
     val daily=remember(history,days) {
@@ -371,12 +377,18 @@ private fun ReelRepository.ledger(counts: List<DailyCountEntity>) = targetApps.m
 }
 @Composable private fun PermissionLines() {
     val p=LocalGuardPalette.current;val context=LocalContext.current
-    var states by remember { mutableStateOf(listOf(false,false,false,false)) }
-    LaunchedEffect(Unit){while(true){states=listOf(Permissions.isAccessibilityEnabled(context,ReelTrackerAccessibilityService::class.java),
-        Permissions.canDrawOverlays(context),Permissions.hasUsageStats(context),Permissions.isBatteryExempt(context));delay(1500)}}
-    val titles=listOf("Accessibility service","Display over other apps","Usage access","Battery optimization")
-    val details=listOf("Detect scroll gestures on supported apps.","Display Vesper and the cooldown screen.","Optional existing background focus permission.","Optional help keeping the guard running.")
-    val actions=listOf<()->Unit>({Permissions.openAccessibilitySettings(context)},{Permissions.openOverlaySettings(context)},{Permissions.openUsageStatsSettings(context)},{Permissions.openBatterySettings(context)})
+    var states by remember { mutableStateOf(listOf(false,false)) }
+    val owner = LocalLifecycleOwner.current
+    DisposableEffect(owner,context) {
+        val observer=LifecycleEventObserver { _, event ->
+            if(event == Lifecycle.Event.ON_RESUME) states=listOf(Permissions.isAccessibilityEnabled(context,ReelTrackerAccessibilityService::class.java),Permissions.canDrawOverlays(context))
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose { owner.lifecycle.removeObserver(observer) }
+    }
+    val titles=listOf("Accessibility service","Display over other apps")
+    val details=listOf("Event-driven detection on supported apps.","Display Vesper and the cooldown screen.")
+    val actions=listOf<()->Unit>({Permissions.openAccessibilitySettings(context)},{Permissions.openOverlaySettings(context)})
     titles.forEachIndexed { i,title ->
         Row(Modifier.fillMaxWidth().clickable(onClick=actions[i]).padding(vertical=12.dp),verticalAlignment=Alignment.CenterVertically) {
             Column(Modifier.weight(1f)){Text(title,color=p.text,fontWeight=FontWeight.Bold,fontFamily=GuardSans,fontSize=13.sp);Text(details[i],color=p.muted,fontSize=11.sp)}
@@ -385,9 +397,9 @@ private fun ReelRepository.ledger(counts: List<DailyCountEntity>) = targetApps.m
     }
 }
 @Composable private fun SettingsPage(repo:ReelRepository) {
-    val p=LocalGuardPalette.current;val tracking by repo.isServiceEnabled.collectAsState()
-    val mascot by repo.mascotEnabled.collectAsState();val biometric by repo.biometricOverrideEnabled.collectAsState()
-    val cooldown by repo.cooldownDurationMinutes.collectAsState()
+    val p=LocalGuardPalette.current;val tracking by repo.isServiceEnabled.collectAsStateWithLifecycle()
+    val mascot by repo.mascotEnabled.collectAsStateWithLifecycle();val biometric by repo.biometricOverrideEnabled.collectAsStateWithLifecycle()
+    val cooldown by repo.cooldownDurationMinutes.collectAsStateWithLifecycle()
     val context=LocalContext.current;val scope=rememberCoroutineScope();var reset by remember{mutableStateOf(false)}
     PageColumn {
         PageHeading("THE GUARD SERVES YOU","Settings.")

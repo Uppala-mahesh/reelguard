@@ -244,6 +244,8 @@ class ReelRepository(private val context: Context, private val database: ReelDat
         if (!isServiceEnabled.value) return@withLock false
         if (!isAppEnabled(packageName)) return@withLock false
         if (isInCooldown()) return@withLock false // counters frozen during cooldown
+        // Expired deadlines may have been persisted while no overlay service was running.
+        if (cooldownEndTime.value != 0L) setCooldownEnd(0L)
 
         val today = getTodayDateString()
         var crossedLimit = false
