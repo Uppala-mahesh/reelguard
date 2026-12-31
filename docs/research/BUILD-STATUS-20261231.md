@@ -17,3 +17,11 @@ The competitive research branch is documentation-only; the release branch remain
 - Shared cross-app automatic enforcement is deferred while real feed detection remains unverified; work on a voluntary, nonblocking local finish-for-now purpose timer instead. A5 is under native validation, not a verified build yet.
 
 No competitor claim or physical result follows from these host tests; use the acceptance protocol for actual app/feed behavior and battery evidence.
+
+## A5 — final sequential native checkpoint (Dec 31)
+
+A5 adds voluntary 5/10/15/30-minute Finish-for-now reminder in the active Today UI, process-local monotonic deadline, one scheduled delay, explicit cancellation and acknowledgement, resume/overlay refresh, optional nonblocking cue, and guard-pause cancellation. No new permission, notification, service, persistent record or forced navigation. Shared automatic budget deferred until feed scope has physical evidence.
+
+Native offline Gradle testDebugUnitTest, lintDebug, assembleDebug: **SUCCESS**, 41/41 tests across 15 suites (six new, four timing and two Compose), Android lint 0 errors/55 warnings. Cumulative patch re-applied against exact pristine Preview3: 30 changed/new files byte-identical; A4→A5 delta apply-check passed. Verified separate .review package/certificate/permissions and no INTERNET. Review APK 21,810,538 bytes SHA256 `2337751e22cf3deb1dd86f59494ed0e5bcf4fa671821a4cb2e3fa1a7811d70c2`; source/evidence ZIP 53,032 bytes SHA256 `86a5715acb9ed47485ecb15bc844abb59e32af8b58360c9209087dfe9e6744ee`. Private artifacts available to owner; no APK public release, production change or physical installation.
+
+**A5 is the latest verified cumulative review.** Preserve A2–A4 as checkpoints. The next decision requires actual phone tests for correct feed/DM/comment handling, overlay scope and permissions, usage history, reminder behavior and controlled battery comparisons. Target API35 is not Play-ready. Stop speculative feature expansion and use [ACCEPTANCE.md](ACCEPTANCE.md) before another enforcement change.
