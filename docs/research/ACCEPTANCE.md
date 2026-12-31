@@ -1,0 +1,34 @@
+# Release and regression protocol
+
+## Evidence scope
+Published Preview 3: `994b5561639881d54653f07ccb51344bf9db2e45`, prerelease `v1.0-dual-theme-preview.3`. Candidate A is a cumulative v2+completed-day History source patch, not available as a new production release. Candidate B additionally experiments with a surface epoch guard. Keep working Preview3 installed, use separate review package and ephemeral debug signing identity for isolated tests. No destructive uninstall or data wipe.
+
+## Test matrix
+
+Use owned phones / authorized test accounts with synthetic or ordinary non-sensitive screens. A screen recording is optional, local only and sanitized. Each platform/version combination needs separate measured evidence; Android users in India should not be instructed to bypass availability restrictions.
+
+| Area | Minimum test cases | Proposed acceptance gate (targets, not results) |
+|--|--|--|
+| Counting | 50 forward known-feed transitions; reverse/back, repeat same item, rapid successive, rotation, app switches; record ground truth manually | 0 false-positive transitions on 100 mixed non-feed interactions; ≥95% accepted known forward transitions on each tested app/version (report actual numerator, denominator, failures). If screen identity unknown, do not count/enforce. |
+| Comments and purposeful use | Open comments and scroll; close/back to original reel, DM shared clip and return, profile, DMs, search, long-video playback, normal feed, share/like/pause. Test before/after end of cooldown. | No extra count when returning to existing item or reading comments; no overlay covering DMs/normal video, no forced Home from normal app screens. |
+| Limit logic | Per-app and shared totals at boundary 0/1/limit±1; lowering mid-day; simultaneous events, rapid app changes, stale events; foreground and permission revocation. | At most one decision per accepted transition, no cross-app attribution or stale lock; strict identity for shared/per-app limits; UI and actual ledger agree. |
+| Duration | Enter/leave known feed, background, sleep, swipe, pause, video comment panel; time zone change, reboot, clock rollback. | Sum monotonic active-feed windows only, never add background or unobserved gaps; display estimate and coverage; no negative durations. |
+| Intentional exceptions | 5/10/15-minute pass, expiry, cancellation, reboot, clock change, overlapping changes and exhausted pass. | Only selected feed, fixed expiry, restores prior rule; user can disable/revoke, no forced device control. |
+| History and reset | Empty/missing/zero day, 7/30 completed days, today excluded from completed history, day boundary, unknown package, wipe/export/relaunch. | Missing is unknown, not zero or a streak win; totals add up; reset does not resurrect delayed writes; exported preview matches explicitly shared file. |
+| UI and accessibility | Theme Tracery/Nocturne, Vesper off/numeric only, system font scaling 1.0/1.3/2.0, screen rotation, TalkBack labels/focus, contrast, 48dp targets, Android back navigation, reduced motion. | No clipped essential text, accessible permission/cancel actions, visible focus, useful degraded states; real screenshot/UI tests required. |
+| Battery and responsiveness | AB/BA controlled idle 30–60 min same device/settings/network/brightness, then controlled 15-minute feed sessions. Baseline known Preview3 or disabled RG, then candidate. Record process CPU, wakelocks, FGS duration and battery stats; report sample count. | No overlay FGS/polling outside confirmed feed and no wakelock when screen off; investigate meaningful increase vs baseline. No fake precise % savings from a single short run. |
+| Privacy and policy | Inspect merged manifest, SDK dependencies, permission requests, consent, backup flags/export paths and deletion; test disabled/offline app. | No unexpected Internet/background capability or raw content collection; no accounts required for core; permission refusal tells truth; no request to prevent disabling/uninstall. |
+| App lifecycle | Fresh install, upgrade only when compatible signing and explicitly authorized, fresh review parallel install, permissions revoked/regranted, kill/relaunch, reboot, notification/overlay restriction, low memory. | No crash, recover with truthful status, keep working stable app, do not claim migration from fresh install alone. |
+
+### Diagnostics evidence
+Use bounded reason codes and counts, not raw app identifiers or view nodes. Store locally only as needed, explicit reset; record app version / Android major and synthetic test route with consent. Never upload a device log full of third-party screen or account data. Assess screenshots only on approved test data. No per-competitor APK performance claim without equivalent, ethical measurements.
+
+## Build and distribution gates
+- SDK/AGP/JDK fixed by the reviewed source. Check current official requirements at [Android API target requirements](https://support.google.com/googleplay/android-developer/answer/11926878): current standard new apps/updates target API36 or higher; source target35 is a real Play submission blocker. Compile36 alone does not fulfill target requirement. Check behavior changes separately.
+- [AccessibilityService usage](https://support.google.com/googleplay/android-developer/answer/10964491) and [sensitive APIs](https://support.google.com/googleplay/android-developer/answer/16558241): document actual use, in-app prominent disclosure and affirmative consent, accurate declaration and review from Play; don't label as accessibility tool without qualifying core purpose. Do not prevent disabling/uninstall or use platform-security workarounds. Data safety must reflect merged APK and optional features. No claim Play approval.
+- [Background optimization](https://developer.android.com/topic/performance/background-optimization) and [vitals wake locks](https://developer.android.com/google/play/vitals/excessive-wakelock): measure real power/CPU using approved Android tooling; no background FGS simply to show an idle mascot. Accessibility service can remain Android-bound while expensive work stops; explain this distinction to user.
+- Verify debug APK package and signer via official [apksigner](https://developer.android.com/tools/apksigner), record SHA256, source commit+patch digest, tests/lint/compile status. Keep signing keys private; debug identity is not release signing.
+- Verify Play pre-launch/device results and exact listing/permission explanation before paying for developer enrollment, publishing or monetizing. Android-only initial release, no promise of iOS parity.
+
+## Definition of done
+One reproducible build, specific feature acceptance and a known device matrix. Mark every field **pass**, **fail**, or **not tested**, never imply implementation or competitor parity just from mock/host tests.
