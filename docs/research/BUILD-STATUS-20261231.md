@@ -1,0 +1,11 @@
+# Native review milestone — 31 Dec 2026
+
+The competitive research branch is documentation-only; the release branch remains untouched. This is a status record, not a new public APK release.
+
+- Exact Preview 3 base: `994b5561639881d54653f07ccb51344bf9db2e45`. Candidate A applies the cumulative v2 completed-day history review and distinct debug review identity. JDK 21.0.13.1+2, Gradle 9.3.1, SDK platform 36 r02, Build Tools 36.0.0 official downloads checksum-verified. The isolated native Android build now succeeded after fixing test-fixture compatibility.
+- **A:** 26 JUnit/Robolectric tests passed (9 suites), lint 0 errors/53 warnings, APK 21,507,718 bytes, SHA-256 `ac3d6c90ff3302ba65a92dc814e4993f098edda29204c104fce6e52eb48ded35`.
+- **A2:** A plus active `GuardScaffold` Settings Counter Diagnostics panel, not the previous unreachable legacy screen. Explicit local capture, 2 minutes/100 decisions, refresh, stop, clear; no polling or raw screen content, no new permissions. Includes two additional real Compose/Robolectric tests checking the route and controls.
+- A2 built successfully; 28 tests across 10 suites, 0 failures/errors/skips. Android lint 0 errors/55 warnings. Aapt reports `com.aistudio.reelguard.kbyxwr.review` version 1.0.2-review, min24/target35/compile36; apksigner v2 verified ephemeral isolated review certificate. No INTERNET declared in APK. Size 21,797,235 bytes. SHA-256 `072cc16a0f1c52b7acacb76371fafff4a0ddceb3eb652d654fc9a097a6158f9f`.
+- Cumulative A2 patch and separate A→A2 delta independently applied against exact base; 23-path source review. Private build receipts retained; no private signing materials included or published. A and A2 have the same review package/version and signing identity; they cannot coexist, and the working Preview 3 package is separate.
+
+**Remaining gate:** test A2 on an authorized physical phone. Feed classification and actual battery impact remain unverified, and the source still uses target35 so Play target36 migration and policy review must precede submission. Do not confuse compiled software and passing host-side Android tests with measured real-world detection or release readiness. Follow [ACCEPTANCE.md](ACCEPTANCE.md) and [ROADMAP.md](ROADMAP.md). No release mutation, CI dispatch, device installation or account action performed.
